@@ -1,0 +1,10 @@
+{
+  "id": "clean-delete",
+  "name": "Clean Delete",
+  "version": "0.1.0",
+  "minAppVersion": "1.0.0",
+  "description": "Automatically removes broken links in notes when a file is deleted.",
+  "author": "mattrossman",
+  "authorUrl": "https://github.com/mattrossman",
+  "isDesktopOnly": false
+}
