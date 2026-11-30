@@ -147,6 +147,14 @@ describe("code block protection", () => {
 // Edge cases
 // ---------------------------------------------------------------------------
 describe("edge cases", () => {
+  it("preserves a link that still resolves when cleaning a broken link on the same line", () => {
+    const input = "[[Meeting Notes]] [Meeting](Meeting%20Notes.md)";
+    const broken = (linkpath: string) => linkpath === "Meeting Notes.md";
+    expect(cleanLinks(input, NOTE, "remove-line", broken)).toBe(
+      "[[Meeting Notes]] Meeting",
+    );
+  });
+
   it("returns content unchanged if no links to target note", () => {
     const input = "No links here.";
     expect(cleanLinks(input, NOTE, "keep-text")).toBe(input);

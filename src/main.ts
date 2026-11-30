@@ -7,11 +7,13 @@ import {
 import { CleanDeleteSettingTab } from "./settingsTab";
 
 export default class CleanDeletePlugin extends Plugin {
+  private readonly pendingCleanup = new AbortController();
   settings!: CleanDeleteSettings;
 
   async onload() {
     await this.loadSettings();
     this.addSettingTab(new CleanDeleteSettingTab(this.app, this));
+    this.register(() => this.pendingCleanup.abort());
 
     this.registerEvent(
       this.app.vault.on("delete", (file) => {
@@ -23,37 +25,76 @@ export default class CleanDeletePlugin extends Plugin {
   }
 
   private async handleDelete(deleted: TFile) {
-    const affectedPaths = Object.entries(this.app.metadataCache.resolvedLinks)
-      .filter(([, targets]) => deleted.path in targets)
-      .map(([src]) => src);
-    if (affectedPaths.length === 0) return;
+    const { vault, metadataCache } = this.app;
+    const { path: deletedPath, basename } = deleted;
+    const linkedNotes: TFile[] = [];
+    for (const [path, targets] of Object.entries(metadataCache.resolvedLinks)) {
+      if (!(deletedPath in targets)) continue;
+      const note = vault.getAbstractFileByPath(path);
+      if (note instanceof TFile) linkedNotes.push(note);
+    }
+    if (linkedNotes.length === 0) return;
+
+    // shortcut: rewrites past this window can still prompt, use an explicit batch signal if needed
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    if (this.pendingCleanup.signal.aborted) return;
 
     const { behaviour, showConfirmation, affectedFilesThreshold, dryRun } =
       this.settings;
 
-    if (showConfirmation && affectedPaths.length >= affectedFilesThreshold) {
+    const cleanBrokenLinks = (note: TFile, content: string) =>
+      cleanLinks(
+        content,
+        basename,
+        behaviour,
+        (linkpath) => !metadataCache.getFirstLinkpathDest(linkpath, note.path),
+      );
+
+    const affectedNotes: TFile[] = [];
+    for (const note of linkedNotes) {
+      if (vault.getAbstractFileByPath(note.path) !== note) continue;
+      try {
+        const content = await vault.read(note);
+        if (cleanBrokenLinks(note, content) !== content) affectedNotes.push(note);
+      } catch (err) {
+        console.warn(`[Clean Delete] Could not read ${note.path}:`, err);
+      }
+    }
+    if (affectedNotes.length === 0 || this.pendingCleanup.signal.aborted) return;
+
+    if (showConfirmation && affectedNotes.length >= affectedFilesThreshold) {
       const confirmed = await this.confirmClean(
-        deleted.basename,
-        affectedPaths,
+        basename,
+        affectedNotes.map((note) => note.path),
       );
       if (!confirmed) return;
     }
 
     let cleaned = 0;
 
-    for (const path of affectedPaths) {
-      const note = this.app.vault.getFileByPath(path);
-      if (!(note instanceof TFile)) continue;
+    for (const note of affectedNotes) {
+      if (this.pendingCleanup.signal.aborted) break;
+      const { path } = note;
+      if (vault.getAbstractFileByPath(path) !== note) continue;
 
       try {
-        const content = await this.app.vault.read(note);
-        const updated = cleanLinks(content, deleted.basename, behaviour);
+        const content = await vault.read(note);
+        const updated = cleanBrokenLinks(note, content);
         if (updated === content) continue;
 
         if (dryRun) {
           console.log(`[Clean Delete] Would modify: ${path}`);
+        } else if (typeof vault.process === "function") {
+          let changed = false;
+          await vault.process(note, (current) => {
+            if (this.pendingCleanup.signal.aborted) return current;
+            const next = cleanBrokenLinks(note, current);
+            changed = next !== current;
+            return next;
+          });
+          if (!changed) continue;
         } else {
-          await this.app.vault.modify(note, updated);
+          await vault.modify(note, updated);
         }
         cleaned++;
       } catch (err) {

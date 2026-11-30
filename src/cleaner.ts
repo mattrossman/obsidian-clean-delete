@@ -10,7 +10,15 @@ export function cleanLinks(
   content: string,
   basename: string,
   behaviour: CleanBehaviour,
+  shouldCleanLink: (linkpath: string) => boolean = () => true,
 ): string {
+  const patterns = buildLinkPatterns(basename);
+  const wikilink = shouldCleanLink(basename) ? patterns.wikilink : null;
+  const markdownLink = shouldCleanLink(`${basename}.md`)
+    ? patterns.markdownLink
+    : null;
+  if (!wikilink && !markdownLink) return content;
+
   const lines = content.split("\n");
   const result: string[] = [];
 
@@ -30,7 +38,7 @@ export function cleanLinks(
       continue;
     }
 
-    const cleaned = cleanLine(line, basename, behaviour);
+    const cleaned = cleanLine(line, basename, behaviour, wikilink, markdownLink);
 
     if (cleaned === null) {
       // remove-line: drop the entire line
@@ -53,22 +61,20 @@ function cleanLine(
   line: string,
   basename: string,
   behaviour: CleanBehaviour,
+  wikilink: RegExp | null,
+  markdownLink: RegExp | null,
 ): string | null {
-  const { wikilink, markdownLink } = buildLinkPatterns(basename);
-
   // Check whether any match exists at all before deciding on remove-line
-  const hasWikilink = wikilink.test(line);
-  wikilink.lastIndex = 0;
-  const hasMarkdown = markdownLink.test(line);
-  markdownLink.lastIndex = 0;
+  const hasWikilink = wikilink && line.search(wikilink) !== -1;
+  const hasMarkdown = markdownLink && line.search(markdownLink) !== -1;
 
   if (!hasWikilink && !hasMarkdown) return line;
 
   if (behaviour === "remove-line") {
-    const stripped = line
-      .replace(wikilink, "")
-      .replace(markdownLink, "")
-      .trim();
+    let stripped = line;
+    if (wikilink) stripped = stripped.replace(wikilink, "");
+    if (markdownLink) stripped = stripped.replace(markdownLink, "");
+    stripped = stripped.trim();
     if (stripped === "" || stripped === "!" || stripped === "-") {
       // Line was only the link (possibly a list bullet with just the link)
       return null;
@@ -78,18 +84,19 @@ function cleanLine(
 
   let updated = line;
 
-  // Replace wikilinks
-  updated = updated.replace(wikilink, (_match, alias?: string) => {
-    if (behaviour === "remove-entirely") return "";
-    // keep-text or remove-line with inline link: keep alias or basename
-    return alias?.trim() ?? basename;
-  });
+  if (wikilink) {
+    updated = updated.replace(wikilink, (_match, alias?: string) => {
+      if (behaviour === "remove-entirely") return "";
+      return alias?.trim() ?? basename;
+    });
+  }
 
-  // Replace markdown links
-  updated = updated.replace(markdownLink, (_match, alias: string) => {
-    if (behaviour === "remove-entirely") return "";
-    return alias;
-  });
+  if (markdownLink) {
+    updated = updated.replace(markdownLink, (_match, alias: string) => {
+      if (behaviour === "remove-entirely") return "";
+      return alias;
+    });
+  }
 
   return updated;
 }
